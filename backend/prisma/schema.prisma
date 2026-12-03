@@ -1,0 +1,80 @@
+// CareShield Max - data model
+// Money is always NUMERIC(10,2) (Prisma Decimal), never Float.
+// Timestamps are TIMESTAMPTZ so quote expiry is unambiguous across time zones.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Finite state machine for the buy journey.
+/// QUOTE_GENERATED -> MEDICAL_DECLARED -> PREMIUM_PAID -> POLICY_ISSUED
+enum QuoteStatus {
+  QUOTE_GENERATED
+  MEDICAL_DECLARED
+  PREMIUM_PAID
+  POLICY_ISSUED
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  COMPLETED
+}
+
+model Quote {
+  id                       String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  age                      Int
+  hasPreExistingConditions Boolean     @map("has_pre_existing_conditions")
+
+  // Premium breakdown is persisted so the quote stays deterministic even if pricing rules change later.
+  basePremium              Decimal     @map("base_premium") @db.Decimal(10, 2)
+  ageLoading               Decimal     @map("age_loading") @db.Decimal(10, 2)
+  conditionLoading         Decimal     @map("condition_loading") @db.Decimal(10, 2)
+  totalPremium             Decimal     @map("total_premium") @db.Decimal(10, 2)
+
+  status                   QuoteStatus @default(QUOTE_GENERATED)
+  medicalDeclaration       Json?       @map("medical_declaration")
+
+  createdAt                DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  expiresAt                DateTime    @map("expires_at") @db.Timestamptz(3)
+
+  policy                   Policy?
+
+  @@index([status, expiresAt])
+  @@map("quotes")
+}
+
+model Policy {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  policyNumber     String   @unique @map("policy_number")
+  // UNIQUE: one quote can convert into at most one policy (last line of defence against double issue).
+  quoteId          String   @unique @map("quote_id") @db.Uuid
+  premiumPaid      Decimal  @map("premium_paid") @db.Decimal(10, 2)
+  paymentReference String   @map("payment_reference")
+  issuedAt         DateTime @map("issued_at") @db.Timestamptz(3)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  quote            Quote    @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+
+  @@map("policies")
+}
+
+/// Stores the outcome of a checkout request so a retry with the same Idempotency-Key replays it.
+model IdempotencyKey {
+  key            String            @id
+  requestHash    String            @map("request_hash")
+  status         IdempotencyStatus @default(IN_PROGRESS)
+  responseStatus Int?              @map("response_status")
+  responseBody   Json?             @map("response_body")
+  lockedAt       DateTime          @default(now()) @map("locked_at") @db.Timestamptz(3)
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([createdAt])
+  @@map("idempotency_keys")
+}

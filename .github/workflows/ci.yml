@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/scan-secrets.sh
+
+  backend:
+    name: Backend (NestJS + Prisma)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: careshield
+          POSTGRES_PASSWORD: careshield
+          POSTGRES_DB: careshield
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U careshield"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://careshield:careshield@localhost:5432/careshield?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - name: Apply migrations to a throw-away database
+        run: npx prisma migrate deploy
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  frontend:
+    name: Frontend (Next.js)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
+        env:
+          API_BASE_URL: http://localhost:4000/api/v1
+
+  commit-messages:
+    name: Semantic commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate every commit subject in the PR
+        run: |
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._-]+\))?!?: .{1,72}$'
+          status=0
+          while read -r subject; do
+            if [[ "$subject" =~ ^Merge ]]; then continue; fi
+            if ! [[ "$subject" =~ $pattern ]]; then
+              echo "::error::Not a semantic commit: $subject"
+              status=1
+            fi
+          done < <(git log --format=%s "origin/${{ github.base_ref }}..HEAD")
+          exit $status

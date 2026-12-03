@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Blocks direct pushes to main. The very first push (remote ref does not exist yet,
+# i.e. the seed commit) is allowed; everything afterwards must go through a PR.
+set -euo pipefail
+
+# Secret scan before anything leaves the machine.
+"$(git rev-parse --show-toplevel)/scripts/scan-secrets.sh"
+
+zero="0000000000000000000000000000000000000000"
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [[ "$remote_ref" == "refs/heads/main" && "$remote_sha" != "$zero" ]]; then
+    echo "Direct pushes to 'main' are blocked. Push a feature branch and open a Pull Request." >&2
+    exit 1
+  fi
+done
